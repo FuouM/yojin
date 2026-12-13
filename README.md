@@ -14,16 +14,16 @@
   - `calibrate`: measures a pool factor: per point (pinned dims) the static peak live memory against the VRAM (GPU) or private-commit (CPU) peak of a guarded load and two runs; reports each ratio `(delta - base - weights) / live` and the largest rounded up to 0.25. Stops at the first trip or failure, keeping the points measured.
   - `probe`: load a model and run it on zeros per backend: a first run, then `ProbeIo::runs` timed warm runs (load time, first run, median and fastest run, VRAM peak, finite outputs).
 - **`yojin-build`**: `stage_runtime(dir)` for `build.rs`, copying the runtime libraries next to every built executable.
-- **`download_ort.ps1 -Dest <dir>`**: fetches the pinned runtime (ONNX Runtime 1.24.4 DirectML build, DirectML 1.15.4, WebGPU plugin EP 0.5.0, Vulkan loader 1.4.341.0).
+- **`download_ort.ps1 -Dest <dir>`**: fetches the pinned runtime (ONNX Runtime 1.24.4 DirectML build, DirectML 1.15.4, WebGPU plugin EP 0.5.0, Vulkan loader 1.4.341.0), and each library's license and third-party notices into `<dir>\runtime-licenses\<library>\` for apps to ship with the DLLs.
 
 ## Use
 
 ```toml
 [dependencies]
-yojin = { git = "https://github.com/FuouM/yojin", tag = "v0.1.1" }
+yojin = { git = "https://github.com/FuouM/yojin", tag = "v0.1.2" }
 
 [build-dependencies]
-yojin-build = { git = "https://github.com/FuouM/yojin", tag = "v0.1.1" }
+yojin-build = { git = "https://github.com/FuouM/yojin", tag = "v0.1.2" }
 ```
 
 ```rust
