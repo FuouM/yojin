@@ -2,8 +2,11 @@
 //!
 //! A sampler thread checks every 2 ms that
 //! - the process's VRAM use on the job's adapter stays within the limit (OS
-//!   budget minus [`crate::gpu::Gpu::MIN_HEADROOM`], or the user's cap): past
+//!   budget minus [`crate::gpu::Gpu::headroom`], or the user's cap): past
 //!   the budget Windows moves GPU buffers into system RAM;
+//! - the process's VRAM use stays [`BUDGET_MARGIN`] under the OS budget as it
+//!   is now: another process taking VRAM shrinks this process's budget, and
+//!   the job stops before Windows moves its buffers out;
 //! - free physical RAM and free commit (RAM + page file) stay above
 //!   [`RAM_FLOOR`]: below it Windows pages to disk or allocations fail.
 //!
@@ -42,6 +45,9 @@ pub fn gib(bytes: u64) -> String {
 
 /// Free physical RAM and free commit a job never goes below.
 pub const RAM_FLOOR: u64 = 4 * GIB;
+
+/// How far under the current OS VRAM budget a job's use must stay.
+pub const BUDGET_MARGIN: u64 = 256 << 20;
 
 const POLL: Duration = Duration::from_millis(2);
 
@@ -109,10 +115,16 @@ impl Probe {
             shared.vram_peak.fetch_max(s.usage, Ordering::Relaxed);
             if s.usage > *limit {
                 shared.trip(format!(
-                    "VRAM use reached {}, over the {} limit (OS budget minus the {} headroom, or your cap)",
+                    "VRAM use reached {}, over the {} limit (OS budget minus the headroom, or your cap)",
                     gib(s.usage),
-                    gib(*limit),
-                    gib(crate::gpu::Gpu::MIN_HEADROOM)
+                    gib(*limit)
+                ));
+            } else if s.usage.saturating_add(BUDGET_MARGIN) > s.budget {
+                shared.trip(format!(
+                    "the OS VRAM budget fell to {} (other programs took VRAM), within {} of this job's {}",
+                    gib(s.budget),
+                    gib(BUDGET_MARGIN),
+                    gib(s.usage)
                 ));
             }
         }

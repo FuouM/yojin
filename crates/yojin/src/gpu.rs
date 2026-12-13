@@ -4,8 +4,10 @@
 //!
 //! `budget` is what the OS currently lets this process use in the adapter's
 //! dedicated segment; `usage` is what the process holds. Past the budget,
-//! Windows pages buffers to shared system memory and inference stalls, so
-//! jobs check against `min(user cap, budget)` ([`crate::guard`]).
+//! Windows pages buffers to shared system memory and inference stalls, so a
+//! job's limit is the budget minus [`Gpu::headroom`] (or a lower user cap),
+//! and the guard also stops a job when another process shrinks the budget
+//! under what the job holds ([`crate::guard`]).
 
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -80,14 +82,35 @@ impl Gpu {
         Ok(VramState { budget: info.Budget, usage: info.CurrentUsage })
     }
 
-    /// VRAM a job always leaves free for the rest of the system.
-    pub const MIN_HEADROOM: u64 = 4 * GIB;
+    /// The least VRAM a job leaves free for the rest of the system.
+    pub const MIN_HEADROOM: u64 = GIB;
+
+    /// VRAM a job leaves free under an OS budget: a quarter of it, at least
+    /// [`Self::MIN_HEADROOM`].
+    pub fn headroom(budget: u64) -> u64 {
+        (budget / 4).max(Self::MIN_HEADROOM)
+    }
 
     /// The VRAM a job may use: the user's cap, never above the OS budget
-    /// minus [`Self::MIN_HEADROOM`].
+    /// minus [`Self::headroom`].
     pub fn limit(&self, cap: Option<u64>) -> Result<u64> {
-        let max = self.state()?.budget.saturating_sub(Self::MIN_HEADROOM);
-        ensure!(max > 0, "the OS VRAM budget leaves nothing above the {} headroom", gib(Self::MIN_HEADROOM));
+        let budget = self.state()?.budget;
+        let headroom = Self::headroom(budget);
+        let max = budget.saturating_sub(headroom);
+        ensure!(max > 0, "the OS VRAM budget ({}) leaves nothing above the {} headroom", gib(budget), gib(headroom));
         Ok(cap.map_or(max, |c| c.min(max)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headroom_is_a_quarter_of_the_budget_but_at_least_1_gib() {
+        assert_eq!(Gpu::headroom(3 * GIB), GIB);
+        assert_eq!(Gpu::headroom(4 * GIB), GIB);
+        assert_eq!(Gpu::headroom(12 * GIB), 3 * GIB);
+        assert_eq!(Gpu::headroom(0), GIB);
     }
 }
