@@ -372,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "yojin"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "ort",
@@ -383,7 +383,7 @@ dependencies = [
 
 [[package]]
 name = "yojin-build"
-version = "0.1.2"
+version = "0.1.3"
 
 [[package]]
 name = "zmij"
