@@ -1,0 +1,16 @@
+[package]
+name = "yojin"
+description = "Guarded ONNX Runtime on DirectML, WebGPU and CPU: backend setup, VRAM accounting, memory guard, memory planning and calibration, probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ort.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

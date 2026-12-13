@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["crates/yojin", "crates/yojin-build"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/FuouM/yojin"
+
+[workspace.dependencies]
+anyhow = "1"
+# api-24 = ORT 1.24: plugin execution providers (the WebGPU EP ships as one).
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "directml", "api-24"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows = { version = "0.62", features = ["Win32_Graphics_Dxgi", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading"] }

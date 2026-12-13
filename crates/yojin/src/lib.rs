@@ -1,0 +1,14 @@
+//! Guarded ONNX Runtime for desktop apps: sessions on exactly the backend asked
+//! for (DirectML, the WebGPU plugin EP, CPU; never a silent fallback), DXGI
+//! adapter and VRAM accounting, a per-job memory guard that stops an
+//! in-flight run before the machine pages or runs out of memory, and memory
+//! plans read from the ONNX file before a model loads.
+
+pub mod calibrate;
+#[cfg(windows)]
+pub mod gpu;
+pub mod guard;
+pub mod memory;
+pub mod plan;
+pub mod probe;
+pub mod runtime;

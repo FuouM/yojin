@@ -1,0 +1,12 @@
+/target
+
+# ONNX Runtime binaries (download_ort.ps1)
+/onnxruntime.dll
+/DirectML.dll
+/onnxruntime_providers_webgpu.dll
+/dxcompiler.dll
+/vulkan-1.dll
+
+# rustfmt backups, MSVC debug info
+**/*.rs.bk
+*.pdb

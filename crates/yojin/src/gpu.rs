@@ -1,0 +1,93 @@
+//! Adapter enumeration and video-memory accounting through DXGI (Windows).
+//! DirectML and Dawn both allocate through D3D12 on the chosen adapter, so
+//! DXGI sees every model buffer and activation.
+//!
+//! `budget` is what the OS currently lets this process use in the adapter's
+//! dedicated segment; `usage` is what the process holds. Past the budget,
+//! Windows pages buffers to shared system memory and inference stalls, so
+//! jobs check against `min(user cap, budget)` ([`crate::guard`]).
+
+use anyhow::{Context, Result, ensure};
+use serde::Serialize;
+
+use crate::guard::{GIB, gib};
+use windows::{
+    Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter1,
+        IDXGIAdapter3, IDXGIFactory1,
+    },
+    core::Interface,
+};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AdapterInfo {
+    /// DXGI enumeration index; DirectML's `device_id`.
+    pub index: u32,
+    pub name: String,
+    pub dedicated: u64,
+    /// WARP / Basic Render Driver.
+    pub software: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct VramState {
+    pub budget: u64,
+    pub usage: u64,
+}
+
+/// Every DXGI adapter, in DirectML `device_id` order.
+pub fn adapters() -> Result<Vec<AdapterInfo>> {
+    // SAFETY: plain DXGI factory/adapter queries; returned COM pointers are owned.
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.context("creating DXGI factory")?;
+    let mut out = Vec::new();
+    for index in 0.. {
+        let Ok(adapter) = (unsafe { factory.EnumAdapters1(index) }) else { break };
+        out.push(describe(index, &adapter)?);
+    }
+    Ok(out)
+}
+
+fn describe(index: u32, adapter: &IDXGIAdapter1) -> Result<AdapterInfo> {
+    let desc = unsafe { adapter.GetDesc1() }.context("reading adapter description")?;
+    let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+    Ok(AdapterInfo {
+        index,
+        name: String::from_utf16_lossy(&desc.Description[..len]),
+        dedicated: desc.DedicatedVideoMemory as u64,
+        software: desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0,
+    })
+}
+
+/// One adapter's live memory view.
+pub struct Gpu {
+    adapter: IDXGIAdapter3,
+    pub info: AdapterInfo,
+}
+
+impl Gpu {
+    pub fn open(index: u32) -> Result<Self> {
+        let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.context("creating DXGI factory")?;
+        let adapter = unsafe { factory.EnumAdapters1(index) }.with_context(|| format!("no DXGI adapter {index}"))?;
+        let info = describe(index, &adapter)?;
+        let adapter = adapter.cast().context("adapter lacks IDXGIAdapter3 (Windows 10+ required)")?;
+        Ok(Self { adapter, info })
+    }
+
+    pub fn state(&self) -> Result<VramState> {
+        let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        // SAFETY: `info` is a valid out-pointer for the duration of the call.
+        unsafe { self.adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info) }.context("querying video memory")?;
+        Ok(VramState { budget: info.Budget, usage: info.CurrentUsage })
+    }
+
+    /// VRAM a job always leaves free for the rest of the system.
+    pub const MIN_HEADROOM: u64 = 4 * GIB;
+
+    /// The VRAM a job may use: the user's cap, never above the OS budget
+    /// minus [`Self::MIN_HEADROOM`].
+    pub fn limit(&self, cap: Option<u64>) -> Result<u64> {
+        let max = self.state()?.budget.saturating_sub(Self::MIN_HEADROOM);
+        ensure!(max > 0, "the OS VRAM budget leaves nothing above the {} headroom", gib(Self::MIN_HEADROOM));
+        Ok(cap.map_or(max, |c| c.min(max)))
+    }
+}
