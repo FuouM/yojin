@@ -1,16 +1,25 @@
 //! ONNX Runtime bootstrap. A session runs on exactly the [`Backend`] it was
 //! asked for: a missing device or an operator the backend cannot run fails the
-//! load. Nothing is silently moved to the CPU.
+//! load. Nothing is silently moved to the CPU. GPU sessions pass the
+//! [`crate::safety`] gate and run through [`Model`].
 
 use std::{
     fmt,
+    ops::Deref,
     path::{Path, PathBuf},
     str::FromStr,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use ort::{environment::Environment, ep, memory::MemoryInfo, session::Session};
+use ort::{
+    environment::Environment,
+    ep,
+    memory::MemoryInfo,
+    session::{IoBinding, RunOptions, Session, SessionInputs, SessionOutputs},
+};
 use serde::{Deserialize, Serialize};
+
+use crate::safety::{Device, Safety, Watch};
 
 use ort::session::builder::GraphOptimizationLevel;
 
@@ -87,6 +96,8 @@ pub struct SessionConfig {
     /// GPU backends only: directory for ONNX Runtime's optimized copy of each
     /// graph (see [`Runtime::session`]). `None` optimizes the graph at every load.
     pub optimized_cache: Option<PathBuf>,
+    /// The GPU safety gate ([`crate::safety`]); GPU sessions fail without it.
+    pub safety: Option<Safety>,
 }
 
 impl SessionConfig {
@@ -99,8 +110,79 @@ impl SessionConfig {
             webgpu_vulkan: false,
             dimension_overrides: Vec::new(),
             optimized_cache: None,
+            safety: None,
         }
     }
+}
+
+/// A loaded session. Metadata through `Deref`; runs only through
+/// [`Model::run`] and [`Model::run_binding`], which on a GPU backend keep the
+/// [`crate::safety`] ledger: a first run that ends records a proof, a lost
+/// device records a fault and locks GPU work ([`crate::safety::DeviceLost`]).
+pub struct Model {
+    session: Session,
+    /// `None` on the CPU backend. Boxed: callers keep models in enums.
+    watch: Option<Box<Watch>>,
+}
+
+impl Deref for Model {
+    type Target = Session;
+
+    fn deref(&self) -> &Session {
+        &self.session
+    }
+}
+
+impl Model {
+    /// `Session::run_with_options`, gated.
+    pub fn run<'r, 's: 'r, 'i, 'v: 'i, const N: usize>(
+        &'s mut self,
+        inputs: impl Into<SessionInputs<'i, 'v, N>>,
+        options: &'r RunOptions,
+    ) -> Result<SessionOutputs<'r>> {
+        let Model { session, watch } = self;
+        match watch {
+            None => Ok(session.run_with_options(inputs, options)?),
+            Some(w) => {
+                w.before()?;
+                w.after(session.run_with_options(inputs, options))
+            }
+        }
+    }
+
+    /// `Session::run_binding_with_options`, gated.
+    pub fn run_binding<'b, 's: 'b>(&'s mut self, binding: &'b IoBinding, options: &RunOptions) -> Result<SessionOutputs<'b>> {
+        let Model { session, watch } = self;
+        match watch {
+            None => Ok(session.run_binding_with_options(binding, options)?),
+            Some(w) => {
+                w.before()?;
+                w.after(session.run_binding_with_options(binding, options))
+            }
+        }
+    }
+
+    /// Set when no proof of this graph on this backend comes from this GPU's
+    /// vendor (e.g. "proven on DirectML only on NVIDIA GeForce RTX 3060").
+    pub fn advisory(&self) -> Option<&str> {
+        self.watch.as_ref().and_then(|w| w.advisory.as_deref())
+    }
+}
+
+/// The reset watch of a GPU session on `cfg`'s adapter: the process's
+/// Direct3D 12 sentinel of that DXGI adapter (DirectML's device; WebGPU's
+/// Direct3D 12 and single-GPU Vulkan paths run on the same adapter).
+#[cfg(windows)]
+fn reset_watch(cfg: &SessionConfig) -> Result<Option<std::sync::Arc<dyn crate::safety::ResetWatch>>> {
+    let sentinel: std::sync::Arc<dyn crate::safety::ResetWatch> = crate::gpu::sentinel(cfg.adapter)?;
+    Ok(Some(sentinel))
+}
+
+/// No reset watch outside Windows: Vulkan and Metal have no cross-process
+/// device-removed query; a lost device is caught only when the backend reports it.
+#[cfg(not(windows))]
+fn reset_watch(_cfg: &SessionConfig) -> Result<Option<std::sync::Arc<dyn crate::safety::ResetWatch>>> {
+    Ok(None)
 }
 
 /// Logical cores available to this process.
@@ -230,8 +312,64 @@ impl Runtime {
     /// every session option that changes the optimized graph; a changed input
     /// gets a new entry. The CPU backend ignores the cache: its optimized
     /// graphs carry CPU-specific layouts.
-    pub fn session(&self, model: &Path, cfg: &SessionConfig) -> Result<Session> {
-        self.build_session(model, cfg).map_err(|e| anyhow!("loading {} on {}: {e}", model.display(), cfg.backend))
+    ///
+    /// GPU backends pass [`SessionConfig::safety`]'s gate first: a lockout
+    /// fails with [`crate::safety::GpuLockout`], a graph no proof admits with
+    /// [`crate::safety::Unproven`] (unless the policy is `Prove`). A device
+    /// lost during the load (reported, or an adapter reset the session's
+    /// [`crate::safety::ResetWatch`] sees) is recorded like one lost during a run.
+    pub fn session(&self, model: &Path, cfg: &SessionConfig) -> Result<Model> {
+        let what = || format!("loading {} on {}", model.display(), cfg.backend);
+        let mut watch = match cfg.backend {
+            Backend::Cpu => None,
+            Backend::Directml | Backend::Webgpu => {
+                Some(Box::new(Watch::gate(model, cfg, self.device(cfg)?, reset_watch(cfg)?).with_context(what)?))
+            }
+        };
+        match self.build_session(model, cfg) {
+            Ok(session) => {
+                if let Some(w) = &mut watch {
+                    w.check_reset("during the load").with_context(what)?;
+                }
+                Ok(Model { session, watch })
+            }
+            Err(e) => match &mut watch {
+                Some(w) if crate::safety::is_device_lost(&e) => Err(w.lost(e).context(what())),
+                Some(w) => {
+                    w.check_reset("during the load").with_context(|| format!("{}: {e}", what()))?;
+                    Err(anyhow!("{}: {e}", what()))
+                }
+                None => Err(anyhow!("{}: {e}", what())),
+            },
+        }
+    }
+
+    /// The GPU `cfg` runs on (what a proof records).
+    #[cfg(windows)]
+    pub fn device(&self, cfg: &SessionConfig) -> Result<Device> {
+        Device::of(cfg)
+    }
+
+    /// The GPU `cfg` runs on: the WebGPU EP's device `cfg.adapter` as ONNX
+    /// Runtime describes it (no driver version).
+    #[cfg_attr(windows, allow(dead_code))]
+    fn ep_device(&self, cfg: &SessionConfig) -> Result<Device> {
+        use ort::AsPointer;
+        let d = self
+            .env
+            .devices()
+            .filter(|d| d.ep().is_ok_and(|ep| ep == WEBGPU_EP_NAME))
+            .nth(cfg.adapter as usize)
+            .with_context(|| format!("no WebGPU device {}", cfg.adapter))?;
+        let hw = d.hardware_device();
+        // SAFETY: `hw` is a live device of the environment.
+        let vendor_id = unsafe { (ort::api().HardwareDevice_VendorId)(hw.ptr()) };
+        Ok(Device { vendor_id, adapter: format!("{} {:04x}", hw.vendor().unwrap_or("?"), hw.id()), driver: String::new() })
+    }
+
+    #[cfg(not(windows))]
+    pub fn device(&self, cfg: &SessionConfig) -> Result<Device> {
+        self.ep_device(cfg)
     }
 
     /// Builds one session per `(model, config)` on up to `threads` threads and
@@ -248,7 +386,7 @@ impl Runtime {
         models: &[(PathBuf, SessionConfig)],
         threads: usize,
         check: &(dyn Fn() -> Result<()> + Sync),
-    ) -> Result<Vec<Session>> {
+    ) -> Result<Vec<Model>> {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
         let (next, failed) = (AtomicUsize::new(0), AtomicBool::new(false));
         let worker = || {
@@ -262,11 +400,11 @@ impl Runtime {
             }
             built
         };
-        let built: Vec<(usize, Result<Session>)> = std::thread::scope(|s| {
+        let built: Vec<(usize, Result<Model>)> = std::thread::scope(|s| {
             let workers: Vec<_> = (0..threads.clamp(1, models.len().max(1))).map(|_| s.spawn(worker)).collect();
             workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
         });
-        let mut slots: Vec<Option<Session>> = models.iter().map(|_| None).collect();
+        let mut slots: Vec<Option<Model>> = models.iter().map(|_| None).collect();
         let mut error: Option<(usize, anyhow::Error)> = None;
         for (i, session) in built {
             match session {

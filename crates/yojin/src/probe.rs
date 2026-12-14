@@ -21,6 +21,7 @@ use serde::Serialize;
 use crate::{
     guard::MemoryGuard,
     runtime::{Backend, Runtime, SessionConfig},
+    safety::Policy,
 };
 
 /// Optional probe inputs and outputs: raw little-endian f32 files.
@@ -32,6 +33,9 @@ pub struct ProbeIo {
     pub dump: Option<PathBuf>,
     /// Warm runs after the first, timed for [`ProbeReport::run_ms`]; 0 means 1.
     pub runs: usize,
+    /// GPU backends: load the graph even when no proof admits it
+    /// ([`Policy::Prove`]); its first run that ends records a proof.
+    pub prove: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -62,6 +66,9 @@ pub struct ProbeReport {
     /// Highest process VRAM use during load and every run, bytes (GPU backends, Windows).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vram_peak: Option<u64>,
+    /// [`crate::runtime::Model::advisory`] of the session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advisory: Option<String>,
 }
 
 fn tensor_info(name: &str, dtype: &ValueType) -> TensorInfo {
@@ -119,6 +126,13 @@ pub(crate) fn feeds(session: &Session, files: &[(String, PathBuf)]) -> Result<Ve
 }
 
 pub fn probe(rt: &Runtime, model: &Path, cfg: &SessionConfig, io: &ProbeIo) -> Result<ProbeReport> {
+    let mut cfg = cfg.clone();
+    if io.prove
+        && let Some(safety) = &mut cfg.safety
+    {
+        safety.policy = Policy::Prove;
+    }
+    let cfg = &cfg;
     // Same memory guard as a job: VRAM over the default limit or RAM under the
     // floor stops the probe.
     let guard = MemoryGuard::start(job_vram(cfg)?)?;
@@ -135,7 +149,7 @@ pub fn probe(rt: &Runtime, model: &Path, cfg: &SessionConfig, io: &ProbeIo) -> R
     let mut run = |label: &str, dump: bool| -> Result<(f64, bool)> {
         let t = Instant::now();
         let out = session
-            .run_with_options(feeds.iter().map(|(n, v)| (n.as_str(), v)).collect::<Vec<_>>(), guard.run_options())
+            .run(feeds.iter().map(|(n, v)| (n.as_str(), v)).collect::<Vec<_>>(), guard.run_options())
             .with_context(|| format!("{label} run on {}", cfg.backend))
             .map_err(|e| guard.explain(e))?;
         let elapsed = ms(t);
@@ -175,7 +189,19 @@ pub fn probe(rt: &Runtime, model: &Path, cfg: &SessionConfig, io: &ProbeIo) -> R
     let run_ms_min = times[0];
 
     let vram_peak = guard.vram_limit.map(|_| guard.take_vram_peak(0));
-    Ok(ProbeReport { backend: cfg.backend, inputs, outputs, load_ms, first_run_ms, run_ms, run_ms_min, outputs_finite, vram_peak })
+    let advisory = session.advisory().map(str::to_owned);
+    Ok(ProbeReport {
+        backend: cfg.backend,
+        inputs,
+        outputs,
+        load_ms,
+        first_run_ms,
+        run_ms,
+        run_ms_min,
+        outputs_finite,
+        vram_peak,
+        advisory,
+    })
 }
 
 fn ms(t: Instant) -> f64 {

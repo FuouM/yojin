@@ -91,6 +91,15 @@ impl Shared {
 struct Probe {
     #[cfg(windows)]
     gpu: Option<(crate::gpu::Gpu, u64)>,
+    /// The adapter's reset sentinel: a reset terminates the in-flight run at
+    /// once, and the session's own check after it (or before the next run)
+    /// records the lost device. The guard does not trip on it, so the job
+    /// reaches that check instead of stopping before it.
+    #[cfg(windows)]
+    sentinel: Option<Arc<crate::gpu::Sentinel>>,
+    /// The sentinel saw a reset (the run was terminated).
+    #[cfg(windows)]
+    reset: std::cell::Cell<bool>,
 }
 
 impl Probe {
@@ -98,7 +107,8 @@ impl Probe {
         #[cfg(windows)]
         {
             let gpu = vram.map(|(adapter, limit)| crate::gpu::Gpu::open(adapter).map(|g| (g, limit))).transpose()?;
-            Ok(Self { gpu })
+            let sentinel = vram.map(|(adapter, _)| crate::gpu::sentinel(adapter)).transpose()?;
+            Ok(Self { gpu, sentinel, reset: std::cell::Cell::new(false) })
         }
         #[cfg(not(windows))]
         {
@@ -108,6 +118,11 @@ impl Probe {
     }
 
     fn sample(&self, shared: &Shared) {
+        #[cfg(windows)]
+        if !self.reset.get() && self.sentinel.as_ref().is_some_and(|s| crate::safety::ResetWatch::removed_reason(&**s) < 0) {
+            self.reset.set(true);
+            let _ = shared.run.terminate();
+        }
         #[cfg(windows)]
         if let Some((gpu, limit)) = &self.gpu
             && let Ok(s) = gpu.state()
@@ -244,7 +259,12 @@ impl MemoryGuard {
     }
 
     /// `err`, or the guard's error when the guard caused it (a terminated run).
+    /// A lost device ([`crate::safety::DeviceLost`]) stays: it carries the
+    /// recorded fault, and the guard terminates runs on an adapter reset too.
     pub fn explain(&self, err: anyhow::Error) -> anyhow::Error {
+        if err.is::<crate::safety::DeviceLost>() {
+            return err;
+        }
         self.check().err().unwrap_or(err)
     }
 

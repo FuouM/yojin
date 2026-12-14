@@ -12,6 +12,7 @@
   - `memory`: `Graph::read` streams an ONNX file's structure (tensor data seeked over, small constants read) and `Graph::peak_live` walks it in node order for the peak live activation bytes at pinned dims. Shape inference covers the conv, transformer and RNN operators of exported audio models, evaluating shape arithmetic (`Shape`/`Gather`/`Concat`/`Reshape`, `Slice`, `Split`, ...); an unresolved tensor counts as the largest known one.
   - `plan`: bounds before loading: `base_memory(backend)` (512 MiB, WebGPU 768 MiB) + weights + `Factor` x peak live memory (`bound`), `largest_fitting` (largest batch/rows whose bound fits a budget), and `DoesNotFit`, the error context of a refused load. Pool factors are per model family and stay in the app.
   - `calibrate`: measures a pool factor: per point (pinned dims) the static peak live memory against the VRAM (GPU) or private-commit (CPU) peak of a guarded load and two runs; reports each ratio `(delta - base - weights) / live` and the largest rounded up to 0.25. Stops at the first trip or failure, keeping the points measured.
+  - `safety`: GPU hang safety. A `Ledger` (a JSON file the app places) holds proofs (graph sha256, backend, adapter vendor/device, ORT build), faults, a pending first run per process and a lockout. GPU sessions need `SessionConfig::safety` (`Safety { ledger, policy, shipped }`, `shipped`: proofs the app ships beside its graphs): `Policy::Proven` admits only graphs a proof covers (`Unproven` otherwise; a proof from any machine counts), `Policy::Prove` lets a graph's first run record its proof. A device lost (DirectML 887A0005/6/7/20, WebGPU device lost, or the adapter-reset sentinel: a D3D12 device per adapter whose removed reason turns non-zero on a driver reset (TDR) from any process, checked around every run and by the guard's sampler) records a fault and a lockout (`GpuLockout` for every later GPU session, also across processes) until `Ledger::clear`; outputs of a run during which the adapter reset are discarded. A process that dies during a first run leaves its pending entry, read as a fault on the next start. `Proofs::merge`/`Ledger::import`/`forget` carry proofs between machines. Runs go through `runtime::Model` (`run`, `run_binding`), which wraps the session with the gate.
   - `probe`: load a model and run it on zeros per backend: a first run, then `ProbeIo::runs` timed warm runs (load time, first run, median and fastest run, VRAM peak, finite outputs).
 - **`yojin-build`**: `stage_runtime(dir)` for `build.rs`, copying the runtime libraries next to every built executable.
 - **`download_ort.ps1 -Dest <dir>`**: fetches the pinned runtime (ONNX Runtime 1.24.4 DirectML build, DirectML 1.15.4, WebGPU plugin EP 0.5.0, Vulkan loader 1.4.341.0), and each library's license and third-party notices into `<dir>\runtime-licenses\<library>\` for apps to ship with the DLLs.
@@ -20,10 +21,10 @@
 
 ```toml
 [dependencies]
-yojin = { git = "https://github.com/FuouM/yojin", tag = "v0.1.3" }
+yojin = { git = "https://github.com/FuouM/yojin", tag = "v0.1.4" }
 
 [build-dependencies]
-yojin-build = { git = "https://github.com/FuouM/yojin", tag = "v0.1.3" }
+yojin-build = { git = "https://github.com/FuouM/yojin", tag = "v0.1.4" }
 ```
 
 ```rust

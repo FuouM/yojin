@@ -161,7 +161,7 @@ fn measure(
         let feeds = feeds(&session, &[])?;
         for label in ["first", "second"] {
             session
-                .run_with_options(feeds.iter().map(|(n, v)| (n.as_str(), v)).collect::<Vec<_>>(), guard.run_options())
+                .run(feeds.iter().map(|(n, v)| (n.as_str(), v)).collect::<Vec<_>>(), guard.run_options())
                 .with_context(|| format!("{label} run on {}", cfg.backend))
                 .map_err(|e| guard.explain(e))?;
             guard.check()?;
