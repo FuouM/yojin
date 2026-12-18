@@ -21,10 +21,10 @@
 
 ```toml
 [dependencies]
-yojin = { git = "https://github.com/FuouM/yojin", tag = "v0.1.4" }
+yojin = { git = "https://github.com/FuouM/yojin", tag = "v0.1.5" }
 
 [build-dependencies]
-yojin-build = { git = "https://github.com/FuouM/yojin", tag = "v0.1.4" }
+yojin-build = { git = "https://github.com/FuouM/yojin", tag = "v0.1.5" }
 ```
 
 ```rust
