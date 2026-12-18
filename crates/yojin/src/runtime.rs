@@ -218,6 +218,16 @@ pub struct EpDevice {
     pub device_id: u32,
 }
 
+/// Sets `ORT_DISABLE_TELEMETRY=1` on Linux to prevent the WebGPU plugin EP's
+/// teardown telemetry upload from stalling process exit.
+///
+/// # Safety
+/// Must be called at the start of `main` before spawning any threads (POSIX
+/// `setenv` is not thread-safe).
+#[cfg(target_os = "linux")]
+pub unsafe fn disable_telemetry() {
+    unsafe { std::env::set_var("ORT_DISABLE_TELEMETRY", "1") };
+}
 /// The process-wide ONNX Runtime environment. ONNX Runtime allows one per
 /// process; create it once and share it.
 pub struct Runtime {
@@ -345,14 +355,14 @@ impl Runtime {
     }
 
     /// The GPU `cfg` runs on (what a proof records).
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn device(&self, cfg: &SessionConfig) -> Result<Device> {
         Device::of(cfg)
     }
 
     /// The GPU `cfg` runs on: the WebGPU EP's device `cfg.adapter` as ONNX
     /// Runtime describes it (no driver version).
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
     fn ep_device(&self, cfg: &SessionConfig) -> Result<Device> {
         use ort::AsPointer;
         let d = self
@@ -367,7 +377,7 @@ impl Runtime {
         Ok(Device { vendor_id, adapter: format!("{} {:04x}", hw.vendor().unwrap_or("?"), hw.id()), driver: String::new() })
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub fn device(&self, cfg: &SessionConfig) -> Result<Device> {
         self.ep_device(cfg)
     }
@@ -438,7 +448,7 @@ impl Runtime {
         key.write(ort::info().as_bytes());
         key.write(cfg.backend.id().as_bytes());
         key.write(&cfg.adapter.to_le_bytes());
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if let Some(a) = crate::gpu::adapters()?.into_iter().find(|a| a.index == cfg.adapter) {
             key.write(a.name.as_bytes());
         }
@@ -489,6 +499,7 @@ impl Runtime {
             _ => None,
         };
         let mut b = match cfg.backend {
+            #[cfg(windows)]
             Backend::Directml => b
                 .with_config_entry("ep.dml.disable_graph_fusion", if cfg.dml_graph_fusion { "0" } else { "1" })
                 .map_err(e)?
@@ -501,6 +512,8 @@ impl Runtime {
                 .map_err(e)?
                 .with_execution_providers([ep::DirectML::default().with_device_id(cfg.adapter as i32).build().error_on_failure()])
                 .map_err(e)?,
+            #[cfg(not(windows))]
+            Backend::Directml => return Err("DirectML is only available on Windows".into()),
             Backend::Webgpu => {
                 // Plugin EPs attach through the device API.
                 let devices: Vec<_> = self.env.devices().filter(|d| d.ep().is_ok_and(|ep| ep == WEBGPU_EP_NAME)).collect();

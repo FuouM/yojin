@@ -83,9 +83,8 @@ pub struct Device {
 }
 
 impl Device {
-    /// The DXGI adapter `cfg.adapter` (DirectML's device and the adapter
-    /// WebGPU's Direct3D 12 and single-GPU Vulkan paths run on).
-    #[cfg(windows)]
+    /// The GPU adapter `cfg.adapter` (DXGI on Windows, DRM/NVML on Linux).
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn of(cfg: &SessionConfig) -> Result<Self> {
         let a = crate::gpu::adapters()?
             .into_iter()

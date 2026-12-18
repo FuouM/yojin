@@ -89,7 +89,7 @@ impl Shared {
 /// What the sampler reads; opened on the thread that uses it (DXGI COM
 /// pointers stay on their thread).
 struct Probe {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     gpu: Option<(crate::gpu::Gpu, u64)>,
     /// The adapter's reset sentinel: a reset terminates the in-flight run at
     /// once, and the session's own check after it (or before the next run)
@@ -104,17 +104,16 @@ struct Probe {
 
 impl Probe {
     fn open(vram: Option<(u32, u64)>) -> Result<Self> {
-        #[cfg(windows)]
-        {
-            let gpu = vram.map(|(adapter, limit)| crate::gpu::Gpu::open(adapter).map(|g| (g, limit))).transpose()?;
-            let sentinel = vram.map(|(adapter, _)| crate::gpu::sentinel(adapter)).transpose()?;
-            Ok(Self { gpu, sentinel, reset: std::cell::Cell::new(false) })
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = vram;
-            Ok(Self {})
-        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let _ = vram;
+        Ok(Self {
+            #[cfg(any(windows, target_os = "linux"))]
+            gpu: vram.map(|(adapter, limit)| crate::gpu::Gpu::open(adapter).map(|g| (g, limit))).transpose()?,
+            #[cfg(windows)]
+            sentinel: vram.map(|(adapter, _)| crate::gpu::sentinel(adapter)).transpose()?,
+            #[cfg(windows)]
+            reset: std::cell::Cell::new(false),
+        })
     }
 
     fn sample(&self, shared: &Shared) {
@@ -123,7 +122,7 @@ impl Probe {
             self.reset.set(true);
             let _ = shared.run.terminate();
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if let Some((gpu, limit)) = &self.gpu
             && let Ok(s) = gpu.state()
         {

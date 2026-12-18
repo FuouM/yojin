@@ -84,11 +84,11 @@ fn tensor_info(name: &str, dtype: &ValueType) -> TensorInfo {
 }
 
 /// The memory guard limits of a job on `cfg`: the adapter and its default
-/// VRAM limit for GPU backends (Windows).
+/// VRAM limit for GPU backends (Windows and Linux).
 pub(crate) fn job_vram(cfg: &SessionConfig) -> Result<Option<(u32, u64)>> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     return Ok(if cfg.backend == Backend::Cpu { None } else { Some((cfg.adapter, crate::gpu::Gpu::open(cfg.adapter)?.limit(None)?)) });
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = cfg;
         Ok(None)

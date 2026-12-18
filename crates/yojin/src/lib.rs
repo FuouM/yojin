@@ -7,7 +7,7 @@
 //! GPU work until a person clears it.
 
 pub mod calibrate;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod gpu;
 pub mod guard;
 pub mod memory;

@@ -11,23 +11,28 @@
 
 use std::path::{Path, PathBuf};
 
-/// The libraries `download_ort.ps1` fetches, in the order it fetches them.
+/// The libraries `download_ort.ps1` fetches on Windows, in the order it fetches them.
 pub const WINDOWS_LIBRARIES: [&str; 5] =
     ["onnxruntime.dll", "DirectML.dll", "onnxruntime_providers_webgpu.dll", "dxcompiler.dll", "vulkan-1.dll"];
 
-/// Copies [`WINDOWS_LIBRARIES`] from `dir` into the directory cargo puts this
-/// build's executables in. Windows targets only; elsewhere the packaging step
-/// stages the libraries. Panics (failing the build) when a library is missing.
+/// The libraries `download_ort.sh` fetches on Linux, in the order it fetches them.
+pub const LINUX_LIBRARIES: [&str; 2] = ["libonnxruntime.so", "libonnxruntime_providers_webgpu.so"];
+
+/// Copies [`WINDOWS_LIBRARIES`] (or [`LINUX_LIBRARIES`] on Linux) from `dir`
+/// into the directory cargo puts this build's executables in. Panics (failing
+/// the build) when a library is missing.
 pub fn stage_runtime(dir: &Path) {
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
-        return;
-    }
+    let (libs, script): (&[&str], &str) = match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("windows") => (&WINDOWS_LIBRARIES, "download_ort.ps1"),
+        Ok("linux") => (&LINUX_LIBRARIES, "download_ort.sh"),
+        _ => return,
+    };
     let exe_dir = exe_dir();
-    for lib in WINDOWS_LIBRARIES {
+    for &lib in libs {
         let src = dir.join(lib);
         println!("cargo:rerun-if-changed={}", src.display());
         if !src.exists() {
-            panic!("{} missing; run download_ort.ps1 -Dest {}", src.display(), dir.display());
+            panic!("{} missing; run {script} -Dest {}", src.display(), dir.display());
         }
         copy_if_changed(&src, &exe_dir.join(lib));
     }

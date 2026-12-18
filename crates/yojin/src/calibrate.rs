@@ -133,16 +133,16 @@ fn measure(
     // What the point may take: the VRAM limit above the current use, or the
     // free memory above the guard's floor.
     let (baseline, room) = match vram {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         Some((adapter, limit)) => {
             let usage = crate::gpu::Gpu::open(adapter)?.state()?.usage;
             (usage, limit.saturating_sub(usage))
         }
-        #[cfg(not(windows))]
-        Some(_) => unreachable!("VRAM limits come from DXGI"),
+        #[cfg(not(any(windows, target_os = "linux")))]
+        Some(_) => unreachable!("VRAM limits come from Windows DXGI or Linux DRM/NVML"),
         None => {
             if cfg.backend != Backend::Cpu {
-                anyhow::bail!("measuring {} needs VRAM readings (Windows, DXGI)", cfg.backend);
+                anyhow::bail!("measuring {} needs VRAM readings (Windows or Linux)", cfg.backend);
             }
             let commit = process_commit().context("this platform has no process commit reading")?;
             (commit, free_memory().unwrap_or(0).saturating_sub(RAM_FLOOR))
