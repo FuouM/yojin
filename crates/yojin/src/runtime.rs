@@ -387,7 +387,8 @@ impl Runtime {
     /// CPU work inside ONNX Runtime (graph partitioning, kernel creation, the
     /// DirectML compiler), so a staged model loads several sessions at once:
     /// ten WebGPU stages of one model 10.3 to 3.8 s, three DirectML sessions
-    /// 9.9 to 7.2 s; the sessions are the same as built one by one.
+    /// 9.9 to 7.2 s; the sessions are the same as built one by one. Fused
+    /// DirectML sessions still initialize one at a time ([`Self::session`]).
     /// `check` runs after every session (pass the memory guard's check); its
     /// first error or the first load error stops the loads not yet started
     /// and is returned, the earliest model's error first.
@@ -553,7 +554,14 @@ impl Runtime {
                 .with_intra_op_spinning(false)
                 .map_err(e)?,
         };
+        // DirectML's graph fusion is not safe to initialize from two threads at once: concurrent fused
+        // sessions fail in DmlGraphFusionHelper (80070057 / 8000FFFF; HTDemucs' stages 6 of 10 loads,
+        // 0 of 10 one at a time or unfused). Fused DirectML sessions initialize one at a time.
+        static DML_FUSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let fusing = (cfg.backend == Backend::Directml && cfg.dml_graph_fusion)
+            .then(|| DML_FUSION.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         let session = b.commit_from_file(cached.map_or(model, PathBuf::as_path)).map_err(e);
+        drop(fusing);
         if let (Some((staging, name)), Some(entry)) = (staging, &cache) {
             if session.is_err() {
                 // The load error is the one to report; the folder holds nothing worth keeping.
