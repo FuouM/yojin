@@ -6,7 +6,7 @@ set -euo pipefail
 
 DEST="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 ORT_VERSION="1.24.4"
-WEBGPU_EP_VERSION="0.5.0"
+WEBGPU_EP_VERSION="0.6.0"
 
 mkdir -p "$DEST"
 ROOT="$(cd "$DEST" && pwd)"

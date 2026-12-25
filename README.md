@@ -15,16 +15,16 @@
   - `safety`: GPU hang safety. A `Ledger` (a JSON file the app places) holds proofs (graph sha256, backend, adapter vendor/device, ORT build), faults, a pending first run per process and a lockout. GPU sessions need `SessionConfig::safety` (`Safety { ledger, policy, shipped }`, `shipped`: proofs the app ships beside its graphs): `Policy::Proven` admits only graphs a proof covers (`Unproven` otherwise; a proof from any machine counts), `Policy::Prove` lets a graph's first run record its proof. A device lost (DirectML 887A0005/6/7/20, WebGPU device lost, or the adapter-reset sentinel: a D3D12 device per adapter whose removed reason turns non-zero on a driver reset (TDR) from any process, checked around every run and by the guard's sampler) records a fault and a lockout (`GpuLockout` for every later GPU session, also across processes) until `Ledger::clear`; outputs of a run during which the adapter reset are discarded. A process that dies during a first run leaves its pending entry, read as a fault on the next start. `Proofs::merge`/`Ledger::import`/`forget` carry proofs between machines. Runs go through `runtime::Model` (`run`, `run_binding`), which wraps the session with the gate.
   - `probe`: load a model and run it on zeros per backend: a first run, then `ProbeIo::runs` timed warm runs (load time, first run, median and fastest run, VRAM peak, finite outputs).
 - **`yojin-build`**: `stage_runtime(dir)` for `build.rs`, copying the runtime libraries next to every built executable.
-- **`download_ort.ps1 -Dest <dir>`**: fetches the pinned runtime (ONNX Runtime 1.24.4 DirectML build, DirectML 1.15.4, WebGPU plugin EP 0.5.0, Vulkan loader 1.4.341.0), and each library's license and third-party notices into `<dir>\runtime-licenses\<library>\` for apps to ship with the DLLs.
+- **`download_ort.ps1 -Dest <dir>`**: fetches the pinned runtime (ONNX Runtime 1.24.4 DirectML build, DirectML 1.15.4, WebGPU plugin EP 0.6.0, Vulkan loader 1.4.341.0), and each library's license and third-party notices into `<dir>\runtime-licenses\<library>\` for apps to ship with the DLLs.
 
 ## Use
 
 ```toml
 [dependencies]
-yojin = { git = "https://github.com/FuouM/yojin", tag = "v0.1.5" }
+yojin = { git = "https://github.com/FuouM/yojin", tag = "v0.1.6" }
 
 [build-dependencies]
-yojin-build = { git = "https://github.com/FuouM/yojin", tag = "v0.1.5" }
+yojin-build = { git = "https://github.com/FuouM/yojin", tag = "v0.1.6" }
 ```
 
 ```rust
@@ -46,6 +46,14 @@ cargo test --workspace
 ```
 
 `memory::tests::coverage_on_models` (ignored) runs the shape inference over every `.onnx` under `YOJIN_MODELS_DIR`. GPU behaviour is verified in the apps (`probe` on all three backends).
+
+`tests/webgpu_conv.rs` (ignored) compares WebGPU convolutions with the CPU backend; plugin EP 0.5.0 fails it. It needs no GPU: on Linux, Mesa's software Vulkan driver and `ORT_WEBGPU_EP_ALLOW_SOFTWARE_ADAPTER=1` run it on the CPU:
+
+```sh
+sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+bash download_ort.sh .runtime
+ORT_DISABLE_TELEMETRY=1 ORT_WEBGPU_EP_ALLOW_SOFTWARE_ADAPTER=1 YOJIN_RUNTIME_DIR="$PWD/.runtime" cargo test -p yojin --test webgpu_conv -- --ignored
+```
 
 ## License
 

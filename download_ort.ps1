@@ -8,7 +8,8 @@ $ErrorActionPreference = "Stop"
 $OrtVersion = "1.24.4"
 $DirectMLVersion = "1.15.4"
 # WebGPU plugin EP for ORT >= 1.24.4 (MIT); published as a Python wheel holding the native DLLs.
-$WebGpuEpVersion = "0.5.0"
+# The wheel's D3D12\ folder (preview Agility SDK, active only in Windows Developer Mode) is left out on purpose.
+$WebGpuEpVersion = "0.6.0"
 # Khronos Vulkan loader (LunarG Vulkan Runtime components, redistributable): Dawn's Vulkan backend.
 $VulkanRtVersion = "1.4.341.0"
 # DirectX Shader Compiler commit of the wheel's dxcompiler.dll (its ProductVersion), for its license texts.

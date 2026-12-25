@@ -7,6 +7,9 @@
 /dxcompiler.dll
 /vulkan-1.dll
 /runtime-licenses
+/libonnxruntime.so
+/libonnxruntime_providers_webgpu.so
+/.runtime
 
 # rustfmt backups, MSVC debug info
 **/*.rs.bk
