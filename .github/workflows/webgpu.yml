@@ -1,0 +1,21 @@
+# The WebGPU plugin EP pinned in download_ort.sh against the CPU backend, on Mesa's software Vulkan driver (no GPU).
+name: webgpu
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  conv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ORT_DISABLE_TELEMETRY: "1"
+      ORT_WEBGPU_EP_ALLOW_SOFTWARE_ADAPTER: "1"
+      YOJIN_RUNTIME_DIR: ${{ github.workspace }}/.runtime
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+      - run: bash download_ort.sh .runtime
+      - run: cargo test -p yojin --test webgpu_conv -- --ignored --nocapture
